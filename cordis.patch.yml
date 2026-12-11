@@ -1,5 +1,5 @@
 - insert:
-    - id: ew-corp-stt
-      name: '@local/ew-corp-stt'
+    - id: dsh-stt
+      name: '@local/dsh-stt'
       config:
         stopKey: Enter

@@ -1,11 +1,11 @@
 /** Browser half: own microphone button with live waveform; inserts into the draft or the focused question answer field. */
 window.__ModuleLoader__.load({
-  id: '@local/ew-corp-stt',
+  id: '@local/dsh-stt',
   factory(require) {
     const React = require('react')
     const h = React.createElement
     const SIDE = 'http://127.0.0.1:18230'
-    const NS = 'ew-corp-stt'
+    const NS = 'dsh-stt'
 
     const STRINGS = {
       ko: {
@@ -164,7 +164,7 @@ window.__ModuleLoader__.load({
         }, phase === 'recording'
           ? h('svg', { viewBox: '0 0 16 16', width: 18, height: 18, 'aria-hidden': true }, h('rect', { x: 4, y: 4, width: 8, height: 8, rx: 1.5, fill: 'currentColor' }))
           : phase === 'transcribing'
-            ? h('svg', { viewBox: '0 0 16 16', width: 18, height: 18, 'aria-hidden': true, style: { animation: 'ew-pulse 1s ease-in-out infinite' } },
+            ? h('svg', { viewBox: '0 0 16 16', width: 18, height: 18, 'aria-hidden': true, style: { animation: 'dsh-pulse 1s ease-in-out infinite' } },
                 h('circle', { cx: 8, cy: 8, r: 5, fill: 'none', stroke: 'currentColor', strokeWidth: 2 }))
             : h('svg', { viewBox: '0 0 16 16', width: 20, height: 20, 'aria-hidden': true },
                 h('rect', { x: 6, y: 1.5, width: 4, height: 8, rx: 2, fill: 'currentColor' }),
@@ -328,7 +328,7 @@ window.__ModuleLoader__.load({
         }, phase === 'recording'
           ? h('svg', { viewBox: '0 0 16 16', width: 18, height: 18, 'aria-hidden': true }, h('rect', { x: 4, y: 4, width: 8, height: 8, rx: 1.5, fill: 'currentColor' }))
           : phase === 'transcribing'
-            ? h('svg', { viewBox: '0 0 16 16', width: 18, height: 18, 'aria-hidden': true, style: { animation: 'ew-pulse 1s ease-in-out infinite' } },
+            ? h('svg', { viewBox: '0 0 16 16', width: 18, height: 18, 'aria-hidden': true, style: { animation: 'dsh-pulse 1s ease-in-out infinite' } },
                 h('circle', { cx: 8, cy: 8, r: 5, fill: 'none', stroke: 'currentColor', strokeWidth: 2 }))
             : h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': true },
                 h('rect', { x: 6, y: 1.5, width: 4, height: 8, rx: 2, fill: 'currentColor' }),
@@ -347,17 +347,17 @@ window.__ModuleLoader__.load({
         const stopKey = (config && config.stopKey) || 'Enter'
         ctx.effect(() => {
           const style = document.createElement('style')
-          style.textContent = '@keyframes ew-pulse { 0%, 100% { opacity: 1 } 50% { opacity: 0.3 } }'
+          style.textContent = '@keyframes dsh-pulse { 0%, 100% { opacity: 1 } 50% { opacity: 0.3 } }'
           document.head.appendChild(style)
           return () => style.remove()
         })
         ctx.effect(() => ctx.locale.register(NS, STRINGS))
         ctx.slots.inject('conversation.input.activity', () => ctx.slots.register({
-          name: 'conversation.input.activity', id: 'ew-corp-stt', locale: NS,
+          name: 'conversation.input.activity', id: 'dsh-stt', locale: NS,
           inject: () => ({ stopKey }),
         }, VoiceInput))
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-          name: 'shell.overlay', id: 'ew-corp-stt-question', locale: NS,
+          name: 'shell.overlay', id: 'dsh-stt-question', locale: NS,
         }, QuestionMic))
       },
     }
