@@ -20,11 +20,20 @@ LANGUAGES = {"ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "
 state: dict = {}
 
 
+def select_device() -> str:
+    if torch.cuda.is_available():
+        return "cuda"
+    if torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
 def load_model() -> None:
     processor = AutoProcessor.from_pretrained(MODEL_ID)
-    dtype = torch.float16 if torch.backends.mps.is_available() else torch.float32
-    model = AutoModelForSpeechSeq2Seq.from_pretrained(MODEL_ID, device_map="auto", torch_dtype=dtype)
-    model.eval()
+    device = select_device()
+    dtype = torch.float32 if device == "cpu" else torch.float16
+    model = AutoModelForSpeechSeq2Seq.from_pretrained(MODEL_ID, torch_dtype=dtype)
+    model.to(device).eval()
     state["processor"] = processor
     state["model"] = model
     state["lock"] = asyncio.Lock()
