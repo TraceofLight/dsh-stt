@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Cohere Transcribe 2.0 (로컬)",
-    "description": "Local speech recognition with Cohere Transcribe 2.0 (Apache-2.0, 2.15B) running on this Mac. Adds its own microphone button to the conversation toolbar; click it, speak, click Stop, and the transcript is inserted into the draft. A sidecar server loads the model on first use and listens on 127.0.0.1:18230; audio never leaves the machine and no API key is required. Independent of the experimental Voice Input bundle."
+    "title": "Voice input (STT API)",
+    "description": "Voice input through a configurable OpenAI/Whisper-compatible STT API. Adds a microphone button to the conversation toolbar; click it, speak, click Stop, and the transcript is inserted into the draft. A local host proxy (127.0.0.1:18230) forwards requests without exposing the API key to the browser, and recorded audio is sent to the STT API address you configure. Set the address, model, and key under Plugins → this plugin's Configure; to use a local server, set the address to http://127.0.0.1:<port>/v1."
   }
 }
