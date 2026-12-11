@@ -2,3 +2,4 @@ node_modules/
 .venv/
 server/.venv/
 *.log
+/.worktrees/
