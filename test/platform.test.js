@@ -84,6 +84,17 @@ test('runBootstrap uses uv when available and passes CUDA index on Windows+NVIDI
   assert.ok(calls.includes('uv venv .venv'))
   const install = calls.find((c) => c.startsWith('uv pip install'))
   assert.match(install, /--extra-index-url https:\/\/download\.pytorch\.org\/whl\/cu\d+/)
+  assert.match(install, /--index-strategy unsafe-best-match/)
+})
+
+test('runBootstrap does not change uv index strategy without a CUDA index', async () => {
+  const calls = []
+  const run = async (cmd, args) => {
+    calls.push([cmd, ...args].join(' '))
+    return { code: 0, output: '' }
+  }
+  await runBootstrap({ platform: 'linux', venvPy: '/x/.venv/bin/python', run, log: () => {} })
+  assert.doesNotMatch(calls.find((c) => c.startsWith('uv pip install')), /index-strategy/)
 })
 
 test('runBootstrap falls back to interpreter venv+pip when uv missing', async () => {

@@ -1,6 +1,6 @@
 /** Cross-platform venv bootstrap for the STT sidecar. Pure helpers are exported for node:test. */
 import { spawn } from 'node:child_process'
-import { createWriteStream } from 'node:fs'
+import { createWriteStream, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 // Current stable CUDA wheel index at https://download.pytorch.org/whl (cu128 as of 2025-12).
@@ -44,7 +44,9 @@ export async function runBootstrap({ platform, venvPy, run, log }) {
   if (uv.code === 0) {
     log('using uv')
     if ((await run('uv', ['venv', '.venv'])).code !== 0) { log('uv venv failed'); return false }
-    const ok = (await run('uv', ['pip', 'install', '--python', venvPy, ...install])).code === 0
+    // uv defaults to first-index, which would pick PyPI's CPU-only torch over the CUDA index.
+    const strategy = install.includes('--extra-index-url') ? ['--index-strategy', 'unsafe-best-match'] : []
+    const ok = (await run('uv', ['pip', 'install', '--python', venvPy, ...install, ...strategy])).code === 0
     if (!ok) log('uv pip install failed')
     return ok
   }
@@ -61,6 +63,7 @@ export async function bootstrap(opts = {}) {
   const platform = opts.platform ?? process.platform
   const spawnImpl = opts.spawnImpl ?? spawn
   const stream = createWriteStream(join(serverDir, 'setup.log'), { flags: 'a' })
+  stream.on('error', () => {}) // an unwritable log must never crash the host
   const log = (msg) => stream.write(`[setup] ${msg}\n`)
   const run = (cmd, args, capture = false) => new Promise((resolve) => {
     let output = ''
@@ -78,5 +81,7 @@ export async function bootstrap(opts = {}) {
   } finally {
     stream.end()
   }
+  // A half-built venv would make the host start a sidecar without its dependencies every tick.
+  if (!ok) rmSync(join(serverDir, '.venv'), { recursive: true, force: true })
   return ok
 }
