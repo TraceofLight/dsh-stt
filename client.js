@@ -1,4 +1,4 @@
-/** Browser half: own microphone button with live waveform; inserts into the draft or the focused question answer field. */
+/** Browser half: own microphone button with live waveform; inserts into the draft or the focused question answer field. Also registers the plugin's settings form on the Plugins page. */
 window.__ModuleLoader__.load({
   id: '@local/dsh-stt',
   factory(require) {
@@ -7,18 +7,67 @@ window.__ModuleLoader__.load({
     const SIDE = 'http://127.0.0.1:18230'
     const NS = 'dsh-stt'
 
+    const PKG = '@local/dsh-stt'
+    const ROW_ID = 'dsh-stt'
+
     const STRINGS = {
       ko: {
         button: '음성 입력', stop: '정지', transcribing: '전사 중…', recording: '녹음 중',
-        empty: '인식된 텍스트가 없습니다', down: '로컬 STT 서버에 연결할 수 없습니다',
+        empty: '인식된 텍스트가 없습니다', down: 'STT 프록시에 연결할 수 없습니다',
         failed: '전사 실패', conflict: '삽입할 위치를 찾을 수 없습니다',
+        notConfigured: 'STT API 주소가 설정되지 않았습니다. Plugins → dsh-stt 설정에서 지정하세요',
+        summary: '음성 인식에 사용할 STT API 주소와 키를 설정합니다.',
+        loading: '설정을 불러오는 중…', unavailable: '이 설정은 지금 사용할 수 없습니다.',
+        intro: '녹음한 오디오는 아래 STT API로 전송됩니다. 로컬 서버를 쓰려면 주소를 http://127.0.0.1:<포트>/v1 처럼 지정하세요.',
+        baseURL: 'STT API 주소', baseURLHint: 'OpenAI/Whisper 호환 /v1 주소. 비워 두면 음성 입력이 동작하지 않습니다.',
+        model: '모델', modelHint: '전사 요청에 항상 이 모델 이름을 사용합니다.',
+        apiKeyEnv: '키 참조 이름', apiKeyEnvHint: '인증 키를 가리키는 이름(환경변수 형식). 비우면 Authorization 헤더 없이 요청합니다.',
+        apiKey: 'API 키 값', apiKeyHint: '저장된 값은 표시되지 않습니다. 새 값을 입력하고 저장하면 DSH 자격 증명 저장소에 기록됩니다.',
+        keySet: '설정됨', keyUnset: '설정 안 됨', keyReadOnly: '여기서 수정할 수 없음 (환경변수 등으로 설정)',
+        keyNoRef: '키 참조 이름을 먼저 저장하세요.',
+        stopKey: '녹음 정지 키', stopKeyHint: 'Enter, Space, Escape 등 KeyboardEvent.key 이름.',
+        invalidBaseURL: 'http:// 또는 https:// 로 시작하는 주소를 입력하세요.',
+        invalidRef: '영문자·숫자·밑줄만 쓸 수 있고 숫자로 시작할 수 없습니다.',
+        invalidKey: '키에는 공백 없는 출력 가능한 ASCII 문자만 쓸 수 있습니다.',
+        required: '필수 입력입니다.',
+        save: '저장', saving: '저장 중…', discard: '변경 취소', saved: '저장했습니다.',
+        saveFailed: '저장하지 못했습니다. 최신 값을 불러왔으니 다시 저장하세요.', keyFailed: 'API 키를 저장하지 못했습니다.',
+        readOnly: '설정 파일이 읽기 전용이라 수정할 수 없습니다.',
       },
       en: {
         button: 'Voice input', stop: 'Stop', transcribing: 'Transcribing…', recording: 'Recording',
-        empty: 'No speech recognized', down: 'Cannot reach the local STT server',
+        empty: 'No speech recognized', down: 'Cannot reach the STT proxy',
         failed: 'Transcription failed', conflict: 'Cannot find an insertion point',
+        notConfigured: 'The STT API address is not set. Set it in Plugins → dsh-stt settings',
+        summary: 'Configure the STT API address and key used for speech recognition.',
+        loading: 'Loading settings…', unavailable: 'These settings are not available right now.',
+        intro: 'Recorded audio is sent to the STT API below. To use a local server, set the address to something like http://127.0.0.1:<port>/v1.',
+        baseURL: 'STT API address', baseURLHint: 'OpenAI/Whisper-compatible /v1 address. Voice input does nothing while this is empty.',
+        model: 'Model', modelHint: 'This model name is always sent with transcription requests.',
+        apiKeyEnv: 'Key reference name', apiKeyEnvHint: 'Name of the credential (environment-variable style). Leave empty to send no Authorization header.',
+        apiKey: 'API key value', apiKeyHint: 'The stored value is never shown. Enter a new value and save to write it to the DSH credential store.',
+        keySet: 'Configured', keyUnset: 'Not configured', keyReadOnly: 'Cannot be changed here (set via environment variable, etc.)',
+        keyNoRef: 'Save the key reference name first.',
+        stopKey: 'Stop-recording key', stopKeyHint: 'A KeyboardEvent.key name such as Enter, Space, or Escape.',
+        invalidBaseURL: 'Enter an address starting with http:// or https://.',
+        invalidRef: 'Use letters, digits, and underscores only, not starting with a digit.',
+        invalidKey: 'The key may contain only printable ASCII characters without spaces.',
+        required: 'This field is required.',
+        save: 'Save', saving: 'Saving…', discard: 'Discard changes', saved: 'Saved.',
+        saveFailed: 'Could not save. The latest values are loaded; save again.', keyFailed: 'Could not save the API key.',
+        readOnly: 'The settings file is read-only.',
       },
     }
+
+    /** Validators return the locale key of the error to show, or an empty string. */
+    const FIELD_ERRORS = {
+      baseURL: text => (text === '' || /^https?:\/\/[^\s/]+/i.test(text) ? '' : 'invalidBaseURL'),
+      model: text => (text.trim() === '' ? 'required' : ''),
+      apiKeyEnv: text => (text === '' || /^[A-Za-z_][A-Za-z0-9_]*$/.test(text) ? '' : 'invalidRef'),
+      stopKey: text => (text.trim() === '' ? 'required' : ''),
+    }
+    const KEY_PATTERN = /^[\x21-\x7E]+$/
+    const NO_KEY = { configured: false, writable: false }
 
     function encodeWav(pcm) {
       const buf = new ArrayBuffer(44 + pcm.length * 2)
@@ -80,7 +129,7 @@ window.__ModuleLoader__.load({
       return els.length ? els[els.length - 1] : null
     }
 
-    /** POST a WAV to the local sidecar and return the transcript text. */
+    /** POST a WAV to the host proxy and return the transcript text. */
     async function transcribeWav(wav) {
       const form = new FormData()
       form.append('file', new Blob([wav], { type: 'audio/wav' }), 'recording.wav')
@@ -279,7 +328,7 @@ window.__ModuleLoader__.load({
           form.append('file', new Blob([wav], { type: 'audio/wav' }), 'recording.wav')
           const res = await fetch(`${SIDE}/v1/audio/transcriptions`, { method: 'POST', body: form })
           if (run !== generation.current) return
-          if (!res.ok) { setMessage(t('failed')); setPhase('idle'); return }
+          if (!res.ok) { setMessage(res.status === 503 ? t('notConfigured') : t('failed')); setPhase('idle'); return }
           const json = await res.json()
           if (typeof json.text !== 'string' || json.text === '') { setMessage(t('empty')); setPhase('idle'); return }
           const target = findQuestionField() || field.current
@@ -341,6 +390,144 @@ window.__ModuleLoader__.load({
       )
     }
 
+    const INPUT_STYLE = {
+      padding: '6px 8px', borderRadius: 6, border: '1px solid rgba(127, 127, 127, 0.45)',
+      background: 'transparent', color: 'inherit', font: 'inherit', maxWidth: 440,
+    }
+    const HINT_STYLE = { fontSize: 12, opacity: 0.75 }
+    const ERROR_STYLE = { fontSize: 12, color: '#e5484d' }
+    const BUTTON_STYLE = {
+      padding: '6px 14px', borderRadius: 6, border: '1px solid currentColor',
+      background: 'transparent', color: 'inherit', font: 'inherit', cursor: 'pointer',
+    }
+
+    /** One labelled control with its hint, or its validation error in place of the hint. */
+    function FieldRow({ id, label, hint, error, children }) {
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+        h('label', { htmlFor: id, style: { fontWeight: 600 } }, label),
+        children,
+        h('div', { style: error ? ERROR_STYLE : HINT_STYLE }, error || hint))
+    }
+
+    /** Configured/writable state of the credential a reference names; the value itself is never read. */
+    function useKeyState(credentials, ref) {
+      const [state, setState] = React.useState(NO_KEY)
+      const refresh = React.useCallback(() => {
+        if (ref === '') { setState(NO_KEY); return Promise.resolve() }
+        return credentials.describe([ref]).then((res) => {
+          const info = res && res.ok && res.value ? res.value[ref] : undefined
+          setState(info ? { configured: !!info.configured, writable: info.writable !== false } : NO_KEY)
+        }, () => {})
+      }, [credentials, ref])
+      React.useEffect(() => { void refresh() }, [refresh])
+      return { state, refresh }
+    }
+
+    /** Store a typed key under the reference; true only when the Host accepted it. */
+    async function storeKey(credentials, ref, value) {
+      if (ref === '') return false
+      try {
+        const res = await credentials.set(ref, value)
+        return !(res && res.ok === false)
+      } catch { return false }
+    }
+
+    /** Draft form over the shared Host entry: edits are staged locally and written with the revision read before editing. */
+    function SettingsForm({ t, store, credentials }) {
+      const snap = React.useSyncExternalStore(store.subscribe, store.getSnapshot)
+      const [edits, setEdits] = React.useState({})
+      const [keyDraft, setKeyDraft] = React.useState('')
+      const [message, setMessage] = React.useState('')
+      const [saving, setSaving] = React.useState(false)
+      const revision = React.useRef(undefined)
+      const savedRef = snap.value ? snap.value.apiKeyEnv : ''
+      const key = useKeyState(credentials, savedRef)
+      if (snap.status !== 'ready' || !snap.value) return h('p', { style: HINT_STYLE }, t(snap.status === 'unavailable' ? 'unavailable' : 'loading'))
+
+      const valueOf = name => (name in edits ? edits[name] : snap.value[name])
+      const errorOf = name => (name in edits ? FIELD_ERRORS[name](edits[name]) : '')
+      const ops = Object.keys(edits).filter(name => edits[name] !== snap.value[name]).map(name => ({ op: 'set', path: [name], value: edits[name].trim() }))
+      const keyError = keyDraft !== '' && !KEY_PATTERN.test(keyDraft) ? 'invalidKey' : ''
+      const invalid = keyError !== '' || Object.keys(edits).some(name => errorOf(name) !== '')
+      const canSave = snap.writable && !saving && !invalid && (ops.length > 0 || keyDraft !== '')
+
+      const edit = (name, text) => {
+        if (revision.current === undefined) revision.current = snap.revision
+        setEdits({ ...edits, [name]: text })
+        setMessage('')
+      }
+      const discard = () => { setEdits({}); setKeyDraft(''); setMessage(''); revision.current = undefined }
+      const saveFields = async () => {
+        if (ops.length === 0) return true
+        if (await store.mutate(ops, revision.current)) { setEdits({}); revision.current = undefined; return true }
+        revision.current = store.getSnapshot().revision
+        return false
+      }
+      const saveKey = async () => {
+        if (keyDraft === '') return true
+        if (!(await storeKey(credentials, store.getSnapshot().value.apiKeyEnv, keyDraft))) return false
+        setKeyDraft('')
+        await key.refresh()
+        return true
+      }
+      const save = async () => {
+        setSaving(true)
+        let result = 'saved'
+        try {
+          if (!(await saveFields())) result = 'saveFailed'
+          else if (!(await saveKey())) result = 'keyFailed'
+        } catch { result = 'saveFailed' }
+        setSaving(false)
+        setMessage(result)
+      }
+
+      const input = (name, label) => h(FieldRow, { id: `dsh-stt-${name}`, label: t(label), hint: t(`${label}Hint`), error: errorOf(name) && t(errorOf(name)) },
+        h('input', {
+          id: `dsh-stt-${name}`, type: 'text', value: valueOf(name), disabled: !snap.writable || saving,
+          autoComplete: 'off', spellCheck: false, style: INPUT_STYLE, onChange: event => edit(name, event.target.value),
+        }))
+      const keyHint = !savedRef ? t('keyNoRef') : key.state.writable ? t('apiKeyHint') : t('keyReadOnly')
+      const keyLabel = `${t('apiKey')} · ${key.state.configured ? t('keySet') : t('keyUnset')}`
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
+        h('div', { style: HINT_STYLE }, t('intro')),
+        input('baseURL', 'baseURL'),
+        input('model', 'model'),
+        input('apiKeyEnv', 'apiKeyEnv'),
+        h(FieldRow, { id: 'dsh-stt-key', label: keyLabel, hint: keyHint, error: keyError && t(keyError) },
+          h('input', {
+            id: 'dsh-stt-key', type: 'password', value: keyDraft, autoComplete: 'new-password', spellCheck: false, style: INPUT_STYLE,
+            disabled: !snap.writable || saving || !savedRef || !key.state.writable, onChange: event => setKeyDraft(event.target.value),
+          })),
+        input('stopKey', 'stopKey'),
+        snap.writable ? null : h('div', { style: ERROR_STYLE }, t('readOnly')),
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+          h('button', { type: 'button', disabled: !canSave, onClick: () => { void save() }, style: { ...BUTTON_STYLE, opacity: canSave ? 1 : 0.45 } }, saving ? t('saving') : t('save')),
+          h('button', { type: 'button', disabled: saving, onClick: discard, style: { ...BUTTON_STYLE, border: '1px solid rgba(127, 127, 127, 0.45)' } }, t('discard')),
+          message ? h('span', { role: 'status', style: message === 'saved' ? HINT_STYLE : ERROR_STYLE }, t(message)) : null))
+    }
+
+    function SettingsPage({ t, view, store, credentials }) {
+      return view === 'summary' ? t('summary') : h(SettingsForm, { t, store, credentials })
+    }
+
+    /** Register the Plugins-page form for this bundle's row; needs the shared settings forms and the credentials remote. */
+    function registerSettings(ctx) {
+      const form = ctx.configForms.get(ROW_ID)
+      const store = {
+        subscribe: listener => form.subscribe(listener),
+        getSnapshot: () => form.getSnapshot(),
+        mutate: (ops, expectedRevision) => form.mutate(ops, expectedRevision),
+      }
+      const credentials = {
+        describe: names => ctx.remote.credentials.describe(names),
+        set: (ref, value) => ctx.remote.credentials.set(ref, value),
+      }
+      ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
+        name: 'plugins.row.config', key: `${PKG}#${ROW_ID}`, locale: NS,
+        inject: () => ({ store, credentials }),
+      }, SettingsPage))
+    }
+
     return {
       inject: ['slots', 'locale'],
       apply(ctx, config) {
@@ -359,6 +546,8 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay', id: 'dsh-stt-question', locale: NS,
         }, QuestionMic))
+        // Optional: the mic keeps working in a profile without the settings services.
+        ctx.inject(['configForms', 'remote', 'remote.credentials'], registerSettings)
       },
     }
   },
