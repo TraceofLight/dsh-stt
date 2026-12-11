@@ -1,55 +1,53 @@
 # dsh-stt
 
-DeepSeek Harness용 음성-STT 플러그인. 대화 입력창의 마이크 버튼과 질문 카드의 플로팅 마이크에서 녹음하면, 로컬 사이드카(Cohere Transcribe 2.0)가 전사한 텍스트를 입력 칸에 넣어 준다.
+DeepSeek Harness용 음성 입력 플러그인. 설정 가능한 **OpenAI/Whisper 호환 STT API**의 얇은 클라이언트다. 모델은 호스팅하지 않는다.
 
-## 특징
+- 브라우저 절반(`client.js`): 대화 입력창 마이크 버튼과 질문 카드의 플로팅 마이크로 녹음해 WAV를 만든다.
+- 호스트 절반(`index.js`): `127.0.0.1:18230`에서 작은 HTTP 프록시가 요청을 설정된 업스트림으로 전달한다. 브라우저가 원격 서버를 직접 부를 때의 CORS 문제를 피하고, API 키를 브라우저에 노출하지 않기 위해서다. Node 내장 모듈만 쓰며 자식 프로세스를 띄우지 않는다.
 
-- **로컬 전사**: 사이드카(`127.0.0.1:18230`)가 기기를 떠나지 않는 오디오로 전사. 디바이스는 CUDA → MPS → CPU 자동 선택.
-- **두 개의 녹음 경로**: 도구줄 마이크(초안 삽입) + 질문 카드가 떴을 때 추가 답변 줄에 붙는 플로팅 마이크.
-- **스크롤 파형**: 녹음 중 시간 흐름 Strip 차트로 음성이 있는지/없는지를 실시간 표시.
-- **정지 키 옵션**: 기본 `Enter`. 번들 패치 `config.stopKey` 또는 사이드카 API로 변경.
-- **옵션 API**: `GET/PUT /v1/config` — `{"stopKey": "..."}` 를 런타임에 읽고 변경.
-- **모델 교체**: env `STT_MODEL_ID`(기본 `CohereLabs/cohere-transcribe-2.0`), 포트는 `STT_PORT`(기본 18230).
+## 개인정보 고지
 
-## 설치
+녹음된 오디오는 **설정한 STT API 주소로 전송**된다. 신뢰하는 서버만 지정한다. 외부로 보내고 싶지 않다면 아래 "로컬 서버 사용"처럼 로컬 주소를 지정한다.
 
-다른 컴퓨터에서 DSH 플러그인 관리자로 설치한다:
+## 설정
 
-```
-plugin_manager install_bundle → target: "github:TraceofLight/dsh-stt"
-```
+DSH 사이드바 **Plugins** → 이 플러그인 행의 **Configure**에서 수정한다. 저장하면 재시작 없이 다음 요청부터 반영된다.
 
-첫 적용 시 호스트가 `server/setup.mjs`(Node)를 통해 벤브를 자동 구축한다. 전제조건: Python 3.10+ 또는 `uv` 중 하나(없으면 경고 후 중단, 호스트는 크래시하지 않음), Windows에서는 NVIDIA GPU 발견 시 CUDA 휠 인덱스를 사용. 모델 가중치는 첫 전사 시 다운로드된다. 구축 로그는 `server/setup.log`에 남는다.
+| 필드 | 기본값 | 설명 |
+|---|---|---|
+| `baseURL` | `''` | 업스트림 `/v1` 주소. 비어 있으면 음성 입력이 `503 not-configured`로 거절된다. |
+| `model` | `whisper-1` | 요청마다 이 값으로 `model` 필드를 덮어쓴다. |
+| `apiKeyEnv` | `DSH_STT_API_KEY` | 키 **참조 이름**(자격 증명 저장소/환경변수 이름). 비우면 `Authorization` 헤더 없이 요청한다. |
+| `stopKey` | `Enter` | 녹음 정지 키. |
 
-이 컴퓨터(개발용)는 로컬 경로 링크 설치다:
+API 키 값은 설정 화면의 "API 키 값"(비밀번호 입력)에 입력해 저장하면 DSH 자격 증명 저장소에 기록된다. 저장된 값은 화면에 표시되지 않고 "설정됨/설정 안 됨"만 보인다. 호스트는 요청마다 키를 다시 읽으므로 키를 바꿔도 재시작이 필요 없다. 환경변수(`DSH_STT_API_KEY` 등)로 지정해도 된다. 키가 없으면 업스트림을 부르지 않고 `401 missing-credential`을 돌려준다.
 
-```
-plugin_manager install_bundle → target: <이 폴더의 절대 경로>
-```
+## 로컬 서버 사용
+
+`baseURL`을 `http://127.0.0.1:<포트>/v1` 같은 로컬 Whisper 호환 서버로 지정하고, 키가 필요 없는 서버라면 `apiKeyEnv`를 비운다.
+
+## 프록시 API
+
+`127.0.0.1:18230`, 모든 응답에 `Access-Control-Allow-Origin: *`, `OPTIONS`는 `204`.
+
+| 요청 | 응답 |
+|---|---|
+| `GET /health` | `{"status":"ok","configured":boolean}` (키·주소는 노출하지 않음) |
+| `GET /v1/config` | `{"stopKey":"..."}` |
+| `POST /v1/audio/transcriptions` | multipart(`file`=WAV)를 받아 `model`을 설정값으로 덮어쓰고 `${baseURL}/audio/transcriptions`로 전달. 업스트림의 상태 코드와 JSON을 그대로 반환 |
+
+오류: 본문 25 MiB 초과 `413`, `baseURL` 비어 있음 `503 not-configured`, 키 없음 `401 missing-credential`, 업스트림 연결 실패 `502 upstream-unreachable`, 60초 초과 `504 upstream-timeout`, 그 외 경로 `404`.
 
 ## 구조
 
-- `index.js` — 호스트 절반: 사이드카 기동/30초 생존 점검/정리(Windows는 `taskkill`, POSIX는 프로세스 그룹 kill), 설정 실패 백오프.
-- `client.js` — 브라우저 절반: 마이크 버튼·파형·전사 삽입·플로팅 마이크·정지 키.
-- `server/server.py` — FastAPI 사이드카: `/health`, `/v1/audio/transcriptions`, `/v1/config`. 디바이스 CUDA → MPS → CPU.
-- `server/setup.mjs`, `server/requirements.txt` — Fresh 머신 벤브 빌드(플랫폼 무관, `uv` 우선·없으면 `python3`/`python`/`py -3`).
-- `test/platform.test.js` — 플랫폼 선택/부트스트랩/호스트 안전성 단위 테스트(`node --test`).
-- `cordis.patch.yml` — 번들 패치(`stopKey` 등 설정).
-- `locale/ko.json`, `locale/en.json` — 라벨.
+- `index.js` — 호스트 절반: `Config`(모두 `.volatile()`), 프록시 팩토리 `createProxy`, `apply`.
+- `client.js` — 브라우저 절반: 마이크·파형·전사 삽입·정지 키, Plugins 설정 폼.
+- `cordis.patch.yml` — 번들 패치(기본 설정, `baseURL`은 비어 있음).
+- `locale/ko.json`, `locale/en.json` — 플러그인 제목·설명.
+- `test/` — `node --test` 단위 테스트(가짜 업스트림 HTTP 서버 사용).
 
-## 옵션 API
+## 테스트
 
 ```
-curl http://127.0.0.1:18230/v1/config
-curl -X PUT http://127.0.0.1:18230/v1/config -H 'Content-Type: application/json' -d '{"stopKey":"Space"}'
+node --test
 ```
-
-클라이언트는 마운트 시 이 값을 읽어 정지 키에 반영한다.
-
-## 자동 업데이트
-
-일일 스케줄 작업이 레포를 `git pull --ff-only` 한 뒤 변경이 있으면 번들을 재적용한다. 알림이 시끄러우면 작업을 일시정지하고, 재확인 후 재개한다.
-
-## 라이선스
-
-모델 가중치는 Apache-2.0(Cohere Transcribe 2.0). 코드 라이선스는 저장소 관리자가 별도 명시 전까지 개인 사용 전제로 한다.
