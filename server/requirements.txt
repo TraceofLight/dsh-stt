@@ -1,6 +1,0 @@
-transformers @ git+https://github.com/huggingface/transformers.git
-torch
-fastapi
-uvicorn
-python-multipart
-accelerate

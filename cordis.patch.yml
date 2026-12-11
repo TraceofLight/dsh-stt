@@ -2,4 +2,7 @@
     - id: dsh-stt
       name: '@local/dsh-stt'
       config:
+        baseURL: ''
+        model: whisper-1
+        apiKeyEnv: DSH_STT_API_KEY
         stopKey: Enter

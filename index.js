@@ -1,75 +1,44 @@
-/** Host half: keep the local Cohere Transcribe 2.0 sidecar alive for the browser client. */
-import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
-import { bootstrap, venvPythonPath } from './server/setup.mjs'
+/** Host half: exposes the configured STT API to the browser client through a local proxy on 127.0.0.1:18230. */
+import z from '@deepseek-ai/schemastery'
+import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import { createProxy } from './proxy.js'
 
-const serverDir = fileURLToPath(new URL('./server/', import.meta.url))
-const MAX_SETUP_ATTEMPTS = 3
+export const inject = ['credentials']
 
-function killChild(child, platform, spawnImpl) {
-  if (child === null || child.exitCode !== null) return
-  if (platform === 'win32') {
-    spawnImpl('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {})
-    return
-  }
-  try { process.kill(-child.pid) } catch { /* already gone */ }
-}
+export const Config = z.object({
+  baseURL: z.string().default('').volatile(),
+  model: z.string().default('whisper-1').volatile(),
+  apiKeyEnv: z.string().role('credential-ref').default('DSH_STT_API_KEY').volatile(),
+  stopKey: z.string().default('Enter').volatile(),
+})
 
-export function createHost(overrides = {}) {
-  const deps = { spawn, existsSync, platform: process.platform, bootstrap, ...overrides }
-  const state = { child: null, setupRunning: false, setupAttempts: 0 }
-
-  function startSetup() {
-    state.setupRunning = true
-    state.setupAttempts += 1
-    deps.bootstrap({ serverDir, platform: deps.platform }).then((ok) => {
-      if (!ok) console.warn(`[dsh-stt] setup failed (attempt ${state.setupAttempts}); see server/setup.log`)
-    }).catch((err) => {
-      console.warn(`[dsh-stt] setup error: ${err?.message ?? err}`)
-    }).finally(() => { state.setupRunning = false })
-  }
-
-  function ensureServer() {
-    if (state.child !== null && state.child.exitCode === null) return
-    const python = venvPythonPath(serverDir, deps.platform)
-    if (!deps.existsSync(python)) {
-      if (state.setupRunning || state.setupAttempts >= MAX_SETUP_ATTEMPTS) return
-      startSetup()
-      return
+/** Read the key value for a reference per request; an invalid reference resolves to undefined. */
+function resolverFor(ctx) {
+  return async (ref) => {
+    try {
+      return (await ctx.credentials.resolve(credentialRef(ref)))?.value
+    } catch {
+      return undefined
     }
-    state.setupAttempts = 0
-    const script = fileURLToPath(new URL('./server/server.py', import.meta.url))
-    const child = deps.spawn(python, [script], {
-      detached: deps.platform !== 'win32',
-      windowsHide: true,
-      stdio: 'ignore',
-    })
-    child.on('error', (err) => {
-      console.warn(`[dsh-stt] sidecar spawn failed: ${err?.message ?? err}`)
-      if (state.child === child) state.child = null
-    })
-    child.unref()
-    state.child = child
   }
-
-  function cleanup() {
-    try { killChild(state.child, deps.platform, deps.spawn) } catch (err) { console.warn(`[dsh-stt] cleanup failed: ${err?.message ?? err}`) }
-    state.child = null
-  }
-
-  return { ensureServer, cleanup }
 }
 
-export function apply(overrides = {}) {
-  const host = createHost(overrides)
-  const tick = () => {
-    try { host.ensureServer() } catch (err) { console.warn(`[dsh-stt] ensureServer failed: ${err?.message ?? err}`) }
-  }
-  tick()
-  const timer = setInterval(tick, 30_000)
-  return () => {
-    clearInterval(timer)
-    host.cleanup()
+export function apply(ctx, config) {
+  try {
+    const proxy = createProxy({
+      getConfig: () => ({
+        baseURL: config.baseURL.get(),
+        model: config.model.get(),
+        apiKeyEnv: config.apiKeyEnv.get(),
+        stopKey: config.stopKey.get(),
+      }),
+      resolveKey: resolverFor(ctx),
+    })
+    ctx.effect(() => {
+      void proxy.start()
+      return () => proxy.stop()
+    })
+  } catch (err) {
+    console.warn(`[dsh-stt] failed to start (${err?.name ?? 'Error'})`)
   }
 }
