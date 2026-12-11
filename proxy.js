@@ -15,8 +15,36 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body))
 }
 
-function setCors(res) {
-  res.setHeader('Access-Control-Allow-Origin', '*')
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
+
+function loopbackOrigin(origin) {
+  try {
+    return LOOPBACK_HOSTS.has(new URL(origin).hostname)
+  } catch {
+    return false
+  }
+}
+
+/** The Host header must name loopback, which also rejects DNS-rebinding requests addressed by another name. */
+function loopbackHostHeader(host) {
+  return LOOPBACK_HOSTS.has(String(host ?? '').replace(/:\d+$/, ''))
+}
+
+/**
+ * The proxy attaches the user's API key, so any web page the user visits must not be able to use it:
+ * a multipart POST is a CORS "simple" request that runs without preflight, hence the server itself refuses
+ * non-loopback origins instead of relying on CORS headers.
+ */
+function allowed(req) {
+  const { origin, host } = req.headers
+  return loopbackHostHeader(host) && (origin === undefined || loopbackOrigin(origin))
+}
+
+function setCors(res, origin) {
+  if (origin !== undefined) {
+    res.setHeader('Access-Control-Allow-Origin', origin)
+    res.setHeader('Vary', 'Origin')
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
 }
@@ -134,7 +162,8 @@ export function createProxy({ getConfig, resolveKey, fetchImpl = fetch, maxBodyB
   }
 
   async function handle(req, res) {
-    setCors(res)
+    if (!allowed(req)) return sendJson(res, 403, { error: 'forbidden-origin' })
+    setCors(res, req.headers.origin)
     if (req.method === 'OPTIONS') {
       res.writeHead(204)
       res.end()

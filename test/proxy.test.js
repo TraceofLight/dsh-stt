@@ -49,6 +49,22 @@ async function startProxy(t, { config = { ...BASE_CONFIG }, keys = {}, ...option
   return { proxy, config, base: `http://127.0.0.1:${port}` }
 }
 
+const LOCAL_ORIGIN = 'http://127.0.0.1:62504'
+
+/** Plain http request that lets a test set Origin and Host, which fetch controls itself. */
+function rawRequest(base, { method = 'GET', path = '/', headers = {}, body } = {}) {
+  const { hostname, port } = new URL(base)
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname, port, method, path, headers }, (res) => {
+      const chunks = []
+      res.on('data', chunk => chunks.push(chunk))
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString() }))
+    })
+    req.on('error', reject)
+    req.end(body)
+  })
+}
+
 /** POST a WAV the way the browser client does. */
 function transcribe(base, { model = 'client-model' } = {}) {
   const form = new FormData()
@@ -153,21 +169,44 @@ test('answers CORS preflight, /v1/config, and /health without exposing the key o
     keys: { DSH_STT_API_KEY: 'sk-secret-value' },
   })
 
-  const preflight = await fetch(`${base}/v1/audio/transcriptions`, { method: 'OPTIONS' })
+  const preflight = await rawRequest(base, { method: 'OPTIONS', path: '/v1/audio/transcriptions', headers: { Origin: LOCAL_ORIGIN } })
   assert.equal(preflight.status, 204)
-  assert.equal(preflight.headers.get('access-control-allow-origin'), '*')
-  assert.match(preflight.headers.get('access-control-allow-methods'), /POST/)
+  assert.equal(preflight.headers['access-control-allow-origin'], LOCAL_ORIGIN)
+  assert.equal(preflight.headers.vary, 'Origin')
+  assert.match(preflight.headers['access-control-allow-methods'], /POST/)
 
   const config = await fetch(`${base}/v1/config`)
   assert.deepEqual(await config.json(), { stopKey: 'Space' })
 
-  const health = await fetch(`${base}/health`)
-  const text = await health.text()
+  const health = await rawRequest(base, { path: '/health', headers: { Origin: LOCAL_ORIGIN } })
   assert.equal(health.status, 200)
-  assert.deepEqual(JSON.parse(text), { status: 'ok', configured: true })
-  assert.equal(text.includes('sk-secret-value'), false)
-  assert.equal(text.includes('stt.example.test'), false)
-  assert.equal(health.headers.get('access-control-allow-origin'), '*')
+  assert.deepEqual(JSON.parse(health.body), { status: 'ok', configured: true })
+  assert.equal(health.body.includes('sk-secret-value'), false)
+  assert.equal(health.body.includes('stt.example.test'), false)
+  assert.equal(health.headers['access-control-allow-origin'], LOCAL_ORIGIN)
+})
+
+test('refuses web pages and foreign hosts so the API key cannot be used from another site', async (t) => {
+  const up = await fakeUpstream()
+  t.after(() => up.close())
+  const { base } = await startProxy(t, {
+    config: { ...BASE_CONFIG, baseURL: up.baseURL },
+    keys: { DSH_STT_API_KEY: 'sk-test' },
+  })
+
+  const foreign = await rawRequest(base, { method: 'POST', path: '/v1/audio/transcriptions', headers: { Origin: 'https://evil.example' }, body: 'x' })
+  assert.equal(foreign.status, 403)
+  assert.equal(foreign.headers['access-control-allow-origin'], undefined)
+  const opaque = await rawRequest(base, { path: '/health', headers: { Origin: 'null' } })
+  assert.equal(opaque.status, 403)
+  const rebinding = await rawRequest(base, { path: '/health', headers: { Host: 'evil.example' } })
+  assert.equal(rebinding.status, 403)
+  assert.equal(up.seen.length, 0)
+
+  const localhost = await rawRequest(base, { path: '/health', headers: { Origin: 'http://localhost:62504', Host: 'localhost:18230' } })
+  assert.equal(localhost.status, 200)
+  const ipv6 = await rawRequest(base, { path: '/health', headers: { Origin: 'http://[::1]:3000' } })
+  assert.equal(ipv6.status, 200)
 })
 
 test('reports configured=false in /health when baseURL is empty, and 404 for other paths', async (t) => {
