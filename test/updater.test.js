@@ -20,7 +20,11 @@ function loadInternals() {
     createElement: (type, props, ...children) => ({ type, props, children }),
     useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
   }
-  definition.factory(() => React)
+  const stubs = { react: React }
+  definition.factory((name) => {
+    assert.ok(name in stubs, `client.js requires a module the test does not stub: ${name}`)
+    return stubs[name]
+  })
   return sandbox.__internals
 }
 

@@ -569,6 +569,16 @@ window.__ModuleLoader__.load({
     const errorText = error => (error && (error.message || error.code || String(error))) || ''
     const failureText = value => [value?.error?.code, value?.error?.diagnostic].filter(Boolean).join(': ') || 'failed'
 
+    /** What the plugin manager's row for this package says about updating: `phase` is set when updating here is not possible, otherwise `github` names the repository to read. */
+    function classifyInstall(row) {
+      const current = row?.version ?? null
+      const source = row?.source ?? null
+      const github = githubSource(source)
+      const pinned = !!github && !!github.ref && /^[0-9a-f]{7,40}$/i.test(github.ref)
+      const phase = !github ? 'unsupported' : pinned ? 'pinned' : null
+      return { phase, current, source, github }
+    }
+
     /**
      * Checks the installed GitHub source's package.json for a newer version and reinstalls it through the plugin manager.
      * Phases: unavailable, checking, current, available, confirm, updating, updated, restart, unsupported, pinned, check-failed, update-failed.
@@ -580,20 +590,30 @@ window.__ModuleLoader__.load({
       let snapshot = { phase: 'unavailable' }
       const set = (patch) => { snapshot = { ...snapshot, ...patch }; for (const fn of [...listeners]) fn() }
 
+      /** The remembered update request, or null when none was left, it is malformed, or it is too old to trust. */
+      const readPending = () => {
+        const pending = storage.read()
+        if (!pending || typeof pending.requestId !== 'string') return null
+        if (now() - (pending.at || 0) > PENDING_TTL_MS) { storage.clear(); return null }
+        return pending
+      }
+
+      const alreadyUpdated = pending => !!snapshot.current && !!pending.to && compareVersions(snapshot.current, pending.to) >= 0
+
+      const resumedPatch = (value, pending) => (value.application === 'failed'
+        ? { phase: 'update-failed', error: failureText(value) }
+        : { phase: 'updated', from: pending.from, error: '' })
+
       /** Picks up an update that was started before the plugin reloaded; true when it settled the phase. */
       const resume = async (mine) => {
-        const pending = storage.read()
-        if (!pending || typeof pending.requestId !== 'string') return false
-        if (now() - (pending.at || 0) > PENDING_TTL_MS) { storage.clear(); return false }
-        if (snapshot.current && pending.to && compareVersions(snapshot.current, pending.to) >= 0) {
-          storage.clear(); set({ phase: 'updated', from: pending.from, error: '' }); return true
-        }
+        const pending = readPending()
+        if (!pending) return false
+        if (alreadyUpdated(pending)) { storage.clear(); set({ phase: 'updated', from: pending.from, error: '' }); return true }
         const waited = await manager.waitForInstall?.(pending.requestId)
         if (mine !== generation) return true
         storage.clear()
-        if (!(waited?.ok && waited.value)) return false
-        const failed = waited.value.application === 'failed'
-        set(failed ? { phase: 'update-failed', error: failureText(waited.value) } : { phase: 'updated', from: pending.from, error: '' })
+        if (!waited?.ok || !waited.value) return false
+        set(resumedPatch(waited.value, pending))
         return true
       }
 
@@ -606,25 +626,25 @@ window.__ModuleLoader__.load({
         return latest
       }
 
+      /** Installed row plus the repository's version; carries a terminal `phase` when this install cannot be updated here. */
+      const loadStatus = async () => {
+        const listed = await manager.listBundles()
+        if (!listed?.ok) throw new Error(errorText(listed?.error) || 'listBundles failed')
+        const info = classifyInstall(listed.value.find(item => item.name === PKG))
+        if (info.phase) return { phase: info.phase, current: info.current, latest: null, source: info.source }
+        return { current: info.current, latest: await readLatest(info.github), source: info.source }
+      }
+
       const check = async () => {
         const mine = ++generation
         if (!manager) { set({ phase: 'unavailable' }); return }
         set({ phase: 'checking', error: '' })
         try {
-          const listed = await manager.listBundles()
+          const status = await loadStatus()
           if (mine !== generation) return
-          if (!listed?.ok) throw new Error(errorText(listed?.error) || 'listBundles failed')
-          const row = listed.value.find(item => item.name === PKG)
-          const current = row?.version ?? null
-          const source = row?.source ?? null
-          const github = githubSource(source)
-          if (!github) { set({ phase: 'unsupported', current, latest: null, source }); return }
-          if (github.ref && /^[0-9a-f]{7,40}$/i.test(github.ref)) { set({ phase: 'pinned', current, latest: null, source }); return }
-          const latest = await readLatest(github)
-          if (mine !== generation) return
-          set({ current, latest, source })
-          if (await resume(mine) || mine !== generation) return
-          set({ phase: compareVersions(latest, current) > 0 ? 'available' : 'current' })
+          set(status)
+          if (status.phase || await resume(mine) || mine !== generation) return
+          set({ phase: compareVersions(status.latest, status.current) > 0 ? 'available' : 'current' })
         } catch (error) {
           if (mine === generation) set({ phase: 'check-failed', error: errorText(error) })
         }
@@ -687,19 +707,27 @@ window.__ModuleLoader__.load({
     }
     const NO_RECHECK = ['unavailable', 'updated', 'restart', 'confirm', 'updating']
 
+    const versionLine = (snap, t) => [snap.current && `${t('updateInstalled')} ${snap.current}`, snap.latest && `${t('updateLatest')} ${snap.latest}`].filter(Boolean).join(' · ')
+
+    /** The phase's message, with the from → to versions after an update and the error text after a failure. */
+    function statusLine(snap, t) {
+      const message = UPDATE_TEXT[snap.phase] ? t(UPDATE_TEXT[snap.phase]) : ''
+      const arrow = snap.phase === 'updated' && snap.from ? ` (${snap.from} → ${snap.current || snap.latest})` : ''
+      return message + arrow + (snap.error ? ` (${snap.error})` : '')
+    }
+
     /** Version line, status message, and the buttons the current phase allows. */
     function UpdateSection({ t, updater }) {
       const snap = React.useSyncExternalStore(updater.subscribe, updater.getSnapshot)
-      const versions = [snap.current && `${t('updateInstalled')} ${snap.current}`, snap.latest && `${t('updateLatest')} ${snap.latest}`].filter(Boolean).join(' · ')
-      const arrow = snap.phase === 'updated' && snap.from ? ` (${snap.from} → ${snap.current || snap.latest})` : ''
+      const versions = versionLine(snap, t)
       const busy = snap.phase === 'checking' || snap.phase === 'updating'
       const button = (label, onClick, disabled) => h('button', { type: 'button', onClick, disabled, style: { ...BUTTON_STYLE, opacity: disabled ? 0.45 : 1 } }, label)
       return h('section', { 'aria-label': t('updates'), style: { display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 12, borderTop: '1px solid rgba(127, 127, 127, 0.25)' } },
         h('strong', null, t('updates')),
         versions ? h('span', { style: HINT_STYLE }, versions) : null,
-        h('p', { role: 'status', style: { margin: 0 } }, (UPDATE_TEXT[snap.phase] ? t(UPDATE_TEXT[snap.phase]) : '') + arrow + (snap.error ? ` (${snap.error})` : '')),
+        h('p', { role: 'status', style: { margin: 0 } }, statusLine(snap, t)),
         h('div', { style: { display: 'flex', gap: 8 } },
-          snap.phase === 'available' ? button(t('updateAction'), () => updater.update(), busy) : null,
+          snap.phase === 'available' ? button(t('updateAction'), () => updater.update(), false) : null,
           snap.phase === 'confirm' ? button(t('updateContinue'), () => { void updater.confirm() }, false) : null,
           snap.phase === 'confirm' ? button(t('updateCancel'), () => updater.cancel(), false) : null,
           NO_RECHECK.includes(snap.phase) ? null : button(t('updateRecheck'), () => { void updater.check() }, busy)))
