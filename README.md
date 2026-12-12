@@ -9,6 +9,19 @@ DeepSeek Harness용 음성 입력 플러그인. 설정 가능한 **OpenAI/Whispe
 
 녹음된 오디오는 **설정한 STT API 주소로 전송**된다. 신뢰하는 서버만 지정한다. 외부로 보내고 싶지 않다면 아래 "로컬 서버 사용"처럼 로컬 주소를 지정한다.
 
+## 설치와 업데이트
+
+DSH 사이드바 **Plugins** → **Add plugin**에 아래 주소를 입력해 설치한다.
+
+```text
+git+https://github.com/TraceofLight/dsh-stt.git
+```
+
+업데이트는 **Plugins** → 이 플러그인 행의 **Configure** 아래쪽 **업데이트** 칸에서 한다. 설치한 GitHub 저장소의 `package.json` `version`을 읽어 현재 버전보다 높으면 **업데이트** 버튼이 나타나고, 확인하면 플러그인이 잠시 꺼졌다가 새 버전으로 다시 켜진다. 설정은 유지된다. 업데이트에 실패해 플러그인이 목록에서 사라졌다면 같은 주소로 다시 추가한다.
+
+- GitHub 주소로 설치한 경우에만 동작한다. 로컬 폴더(`link:`)로 설치했거나 특정 커밋으로 고정(`#<해시>`)한 설치는 업데이트 칸이 이유만 알려 준다.
+- 새 버전 감지는 `package.json`의 `version` 값으로 한다. 사용자에게 나가는 변경이면 이 값을 올린다.
+
 ## 설정
 
 DSH 사이드바 **Plugins** → 이 플러그인 행의 **Configure**에서 수정한다. 저장하면 재시작 없이 다음 요청부터 반영된다.
@@ -41,7 +54,7 @@ API 키 값은 설정 화면의 "API 키 값"(비밀번호 입력)에 입력해 
 ## 구조
 
 - `index.js` — 호스트 절반: `Config`(모두 `.volatile()`), 프록시 팩토리 `createProxy`, `apply`.
-- `client.js` — 브라우저 절반: 마이크·파형·전사 삽입·정지 키, Plugins 설정 폼.
+- `client.js` — 브라우저 절반: 마이크·파형·전사 삽입·정지 키, Plugins 설정 폼, 업데이트 확인·실행.
 - `cordis.patch.yml` — 번들 패치(기본 설정, `baseURL`은 비어 있음).
 - `locale/ko.json`, `locale/en.json` — 플러그인 제목·설명.
 - `test/` — `node --test` 단위 테스트(가짜 업스트림 HTTP 서버 사용).
