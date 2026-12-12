@@ -33,6 +33,16 @@ window.__ModuleLoader__.load({
         save: '저장', saving: '저장 중…', discard: '변경 취소', saved: '저장했습니다.',
         saveFailed: '저장하지 못했습니다. 최신 값을 불러왔으니 다시 저장하세요.', keyFailed: 'API 키를 저장하지 못했습니다.',
         readOnly: '설정 파일이 읽기 전용이라 수정할 수 없습니다.',
+        updates: '업데이트', updateInstalled: '현재', updateLatest: '최신',
+        updateUnavailable: 'Harness 플러그인 관리자에 연결되지 않아 업데이트를 확인할 수 없습니다.',
+        updateChecking: '업데이트 확인 중…', updateCurrent: '최신 버전입니다.', updateAvailable: '새 버전이 있습니다.',
+        updateConfirm: '업데이트 중에는 플러그인이 잠시 꺼집니다. 새 버전이 켜져도 설정은 유지됩니다. 실패하면 Plugins → Add plugin에서 같은 GitHub 주소로 다시 추가해 주세요.',
+        updateRunning: '업데이트 중입니다. 창을 닫지 마세요.', updateDone: '업데이트했습니다.',
+        updateRestart: '업데이트했습니다. Harness를 다시 시작하면 새 버전이 적용됩니다.',
+        updateUnsupported: 'GitHub 주소로 설치한 경우에만 여기서 업데이트할 수 있습니다.',
+        updatePinned: '특정 커밋으로 고정한 설치는 여기서 업데이트할 수 없습니다.',
+        updateCheckFailed: '업데이트를 확인하지 못했습니다.', updateFailed: '업데이트하지 못했습니다.',
+        updateAction: '업데이트', updateContinue: '계속', updateCancel: '취소', updateRecheck: '다시 확인',
       },
       en: {
         button: 'Voice input', stop: 'Stop', transcribing: 'Transcribing…', recording: 'Recording',
@@ -56,6 +66,16 @@ window.__ModuleLoader__.load({
         save: 'Save', saving: 'Saving…', discard: 'Discard changes', saved: 'Saved.',
         saveFailed: 'Could not save. The latest values are loaded; save again.', keyFailed: 'Could not save the API key.',
         readOnly: 'The settings file is read-only.',
+        updates: 'Updates', updateInstalled: 'Installed', updateLatest: 'Latest',
+        updateUnavailable: 'The plugin manager is unavailable, so updates cannot be checked.',
+        updateChecking: 'Checking for updates…', updateCurrent: 'You are up to date.', updateAvailable: 'A new version is available.',
+        updateConfirm: 'The plugin turns off briefly and comes back as the new version. Settings are kept. If it fails, add the same GitHub address again from Plugins → Add plugin.',
+        updateRunning: 'Updating… keep this window open.', updateDone: 'Updated.',
+        updateRestart: 'Updated. Restart Harness to use the new version.',
+        updateUnsupported: 'Updates here work only for plugins installed from a GitHub address.',
+        updatePinned: 'This install is pinned to a commit, so it is not updated here.',
+        updateCheckFailed: 'Could not check for updates.', updateFailed: 'Update failed.',
+        updateAction: 'Update', updateContinue: 'Continue', updateCancel: 'Cancel', updateRecheck: 'Check again',
       },
     }
 
@@ -506,12 +526,194 @@ window.__ModuleLoader__.load({
           message ? h('span', { role: 'status', style: message === 'saved' ? HINT_STYLE : ERROR_STYLE }, t(message)) : null))
     }
 
-    function SettingsPage({ t, view, store, credentials }) {
-      return view === 'summary' ? t('summary') : h(SettingsForm, { t, store, credentials })
+    /** Parse a GitHub install spec (`github:o/r`, `git+https://github.com/o/r.git`, optional `#ref`); null for anything else. */
+    function githubSource(spec) {
+      if (typeof spec !== 'string') return null
+      const text = spec.trim()
+      const short = text.match(/^github:([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:#(.+))?$/i)
+      const full = text.match(/^(?:git\+)?(?:https?:\/\/|ssh:\/\/git@|git@)github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?(?:#(.+))?$/i)
+      const match = short || full
+      return match ? { owner: match[1], repo: match[2], ref: match[3] || null } : null
+    }
+
+    /** Positive when `left` is the newer version; a release outranks its own prerelease. */
+    function compareVersions(left, right) {
+      const parse = (version) => {
+        const [core, prerelease] = String(version ?? '').trim().replace(/^v/i, '').split('-', 2)
+        return { nums: core.split('.').map(n => parseInt(n, 10) || 0), pre: prerelease ?? null }
+      }
+      const x = parse(left)
+      const y = parse(right)
+      for (let i = 0; i < Math.max(x.nums.length, y.nums.length, 3); i++) {
+        const difference = (x.nums[i] ?? 0) - (y.nums[i] ?? 0)
+        if (difference) return difference
+      }
+      if (x.pre === y.pre) return 0
+      if (x.pre === null) return 1
+      if (y.pre === null) return -1
+      return x.pre < y.pre ? -1 : 1
+    }
+
+    const UPDATE_KEY = 'dsh-stt:update'
+    const PENDING_TTL_MS = 15 * 60 * 1000
+
+    /** Remembers an in-flight update across the plugin reload that the update itself causes. */
+    function browserStorage() {
+      return {
+        read() { try { return JSON.parse(window.localStorage.getItem(UPDATE_KEY) || 'null') } catch { return null } },
+        write(value) { try { window.localStorage.setItem(UPDATE_KEY, JSON.stringify(value)) } catch { /* storage unavailable */ } },
+        clear() { try { window.localStorage.removeItem(UPDATE_KEY) } catch { /* storage unavailable */ } },
+      }
+    }
+
+    const errorText = error => (error && (error.message || error.code || String(error))) || ''
+    const failureText = value => [value?.error?.code, value?.error?.diagnostic].filter(Boolean).join(': ') || 'failed'
+
+    /**
+     * Checks the installed GitHub source's package.json for a newer version and reinstalls it through the plugin manager.
+     * Phases: unavailable, checking, current, available, confirm, updating, updated, restart, unsupported, pinned, check-failed, update-failed.
+     */
+    function createUpdater({ fetchImpl = (...args) => window.fetch(...args), storage = browserStorage(), now = () => Date.now() } = {}) {
+      const listeners = new Set()
+      let manager = null
+      let generation = 0
+      let snapshot = { phase: 'unavailable' }
+      const set = (patch) => { snapshot = { ...snapshot, ...patch }; for (const fn of [...listeners]) fn() }
+
+      /** Picks up an update that was started before the plugin reloaded; true when it settled the phase. */
+      const resume = async (mine) => {
+        const pending = storage.read()
+        if (!pending || typeof pending.requestId !== 'string') return false
+        if (now() - (pending.at || 0) > PENDING_TTL_MS) { storage.clear(); return false }
+        if (snapshot.current && pending.to && compareVersions(snapshot.current, pending.to) >= 0) {
+          storage.clear(); set({ phase: 'updated', from: pending.from, error: '' }); return true
+        }
+        const waited = await manager.waitForInstall?.(pending.requestId)
+        if (mine !== generation) return true
+        storage.clear()
+        if (!(waited?.ok && waited.value)) return false
+        const failed = waited.value.application === 'failed'
+        set(failed ? { phase: 'update-failed', error: failureText(waited.value) } : { phase: 'updated', from: pending.from, error: '' })
+        return true
+      }
+
+      const readLatest = async (github) => {
+        const url = `https://raw.githubusercontent.com/${github.owner}/${github.repo}/${encodeURIComponent(github.ref || 'HEAD')}/package.json`
+        const response = await fetchImpl(url, { cache: 'no-store' })
+        if (!response.ok) throw new Error('HTTP ' + response.status)
+        const latest = (await response.json())?.version
+        if (typeof latest !== 'string') throw new Error('no version in package.json')
+        return latest
+      }
+
+      const check = async () => {
+        const mine = ++generation
+        if (!manager) { set({ phase: 'unavailable' }); return }
+        set({ phase: 'checking', error: '' })
+        try {
+          const listed = await manager.listBundles()
+          if (mine !== generation) return
+          if (!listed?.ok) throw new Error(errorText(listed?.error) || 'listBundles failed')
+          const row = listed.value.find(item => item.name === PKG)
+          const current = row?.version ?? null
+          const source = row?.source ?? null
+          const github = githubSource(source)
+          if (!github) { set({ phase: 'unsupported', current, latest: null, source }); return }
+          if (github.ref && /^[0-9a-f]{7,40}$/i.test(github.ref)) { set({ phase: 'pinned', current, latest: null, source }); return }
+          const latest = await readLatest(github)
+          if (mine !== generation) return
+          set({ current, latest, source })
+          if (await resume(mine) || mine !== generation) return
+          set({ phase: compareVersions(latest, current) > 0 ? 'available' : 'current' })
+        } catch (error) {
+          if (mine === generation) set({ phase: 'check-failed', error: errorText(error) })
+        }
+      }
+
+      const settle = (value) => {
+        if (value.application === 'applied' || value.application === 'overridden') set({ phase: 'updated', from: snapshot.current })
+        else if (value.application === 'restart-required') set({ phase: 'restart' })
+        else if (value.application === 'cancelled') set({ phase: 'available', error: 'cancelled' })
+        else set({ phase: 'update-failed', error: failureText(value) })
+      }
+
+      /** Reinstall over the existing install: the manager refuses a second install, so remove the old one first. */
+      const reinstall = async (source, requestId) => {
+        const install = async () => {
+          const result = await manager.installBundle(source, { enabled: true, requestId })
+          if (!result?.ok) throw new Error(errorText(result?.error) || 'installBundle failed')
+          return result.value
+        }
+        let value = await install()
+        if (value.application === 'failed' && value.error?.code === 'already-installed') {
+          storage.write({ requestId, from: snapshot.current, to: snapshot.latest, source, at: now() })
+          const removed = await manager.removeBundle(PKG)
+          if (!removed?.ok) throw new Error(errorText(removed?.error) || 'removeBundle failed')
+          if (removed.value.application === 'failed' || removed.value.error) { storage.clear(); throw new Error(failureText(removed.value)) }
+          value = await install()
+        }
+        return value
+      }
+
+      const confirm = async () => {
+        if (!manager || snapshot.phase !== 'confirm' || !snapshot.source) return
+        const mine = ++generation
+        set({ phase: 'updating', error: '' })
+        try {
+          const value = await reinstall(snapshot.source, `${PKG}-update-${now()}`)
+          storage.clear()
+          if (mine === generation) settle(value)
+        } catch (error) {
+          if (mine === generation) set({ phase: 'update-failed', error: errorText(error) })
+        }
+      }
+
+      return {
+        subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+        getSnapshot: () => snapshot,
+        attach(next) { manager = next; void check() },
+        detach() { manager = null; generation++; set({ phase: 'unavailable' }) },
+        check,
+        update() { if (manager && snapshot.phase === 'available' && snapshot.source) set({ phase: 'confirm', error: '' }) },
+        cancel() { if (snapshot.phase === 'confirm') set({ phase: 'available' }) },
+        confirm,
+      }
+    }
+
+    const UPDATE_TEXT = {
+      unavailable: 'updateUnavailable', checking: 'updateChecking', current: 'updateCurrent', available: 'updateAvailable',
+      confirm: 'updateConfirm', updating: 'updateRunning', updated: 'updateDone', restart: 'updateRestart',
+      unsupported: 'updateUnsupported', pinned: 'updatePinned', 'check-failed': 'updateCheckFailed', 'update-failed': 'updateFailed',
+    }
+    const NO_RECHECK = ['unavailable', 'updated', 'restart', 'confirm', 'updating']
+
+    /** Version line, status message, and the buttons the current phase allows. */
+    function UpdateSection({ t, updater }) {
+      const snap = React.useSyncExternalStore(updater.subscribe, updater.getSnapshot)
+      const versions = [snap.current && `${t('updateInstalled')} ${snap.current}`, snap.latest && `${t('updateLatest')} ${snap.latest}`].filter(Boolean).join(' · ')
+      const arrow = snap.phase === 'updated' && snap.from ? ` (${snap.from} → ${snap.current || snap.latest})` : ''
+      const busy = snap.phase === 'checking' || snap.phase === 'updating'
+      const button = (label, onClick, disabled) => h('button', { type: 'button', onClick, disabled, style: { ...BUTTON_STYLE, opacity: disabled ? 0.45 : 1 } }, label)
+      return h('section', { 'aria-label': t('updates'), style: { display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 12, borderTop: '1px solid rgba(127, 127, 127, 0.25)' } },
+        h('strong', null, t('updates')),
+        versions ? h('span', { style: HINT_STYLE }, versions) : null,
+        h('p', { role: 'status', style: { margin: 0 } }, (UPDATE_TEXT[snap.phase] ? t(UPDATE_TEXT[snap.phase]) : '') + arrow + (snap.error ? ` (${snap.error})` : '')),
+        h('div', { style: { display: 'flex', gap: 8 } },
+          snap.phase === 'available' ? button(t('updateAction'), () => updater.update(), busy) : null,
+          snap.phase === 'confirm' ? button(t('updateContinue'), () => { void updater.confirm() }, false) : null,
+          snap.phase === 'confirm' ? button(t('updateCancel'), () => updater.cancel(), false) : null,
+          NO_RECHECK.includes(snap.phase) ? null : button(t('updateRecheck'), () => { void updater.check() }, busy)))
+    }
+
+    function SettingsPage({ t, view, store, credentials, updater }) {
+      if (view === 'summary') return t('summary')
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 20 } },
+        h(SettingsForm, { t, store, credentials }),
+        h(UpdateSection, { t, updater }))
     }
 
     /** Register the Plugins-page form for this bundle's row; needs the shared settings forms and the credentials remote. */
-    function registerSettings(ctx) {
+    function registerSettings(ctx, updater) {
       const form = ctx.configForms.get(ROW_ID)
       const store = {
         subscribe: listener => form.subscribe(listener),
@@ -524,7 +726,7 @@ window.__ModuleLoader__.load({
       }
       ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
         name: 'plugins.row.config', key: `${PKG}#${ROW_ID}`, locale: NS,
-        inject: () => ({ store, credentials }),
+        inject: () => ({ store, credentials, updater }),
       }, SettingsPage))
     }
 
@@ -546,8 +748,13 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay', id: 'dsh-stt-question', locale: NS,
         }, QuestionMic))
+        const updater = createUpdater()
         // Optional: the mic keeps working in a profile without the settings services.
-        ctx.inject(['configForms', 'remote', 'remote.credentials'], registerSettings)
+        ctx.inject(['configForms', 'remote', 'remote.credentials'], scope => registerSettings(scope, updater))
+        ctx.inject(['remote', 'remote.pluginManager'], (scope) => {
+          updater.attach(scope.remote.pluginManager)
+          scope.effect(() => () => updater.detach())
+        })
       },
     }
   },
