@@ -130,14 +130,21 @@ window.__ModuleLoader__.load({
       analyser.fftSize = 256
       meterCtx.createMediaStreamSource(stream).connect(analyser)
       const samples = new Uint8Array(analyser.frequencyBinCount)
+      /** Stop the recorder, release the microphone and close the meter; the recorded audio is not converted. */
+      const release = async () => {
+        const recording = recorder.state === 'recording'
+        const done = new Promise(resolve => { recorder.onstop = resolve })
+        if (recording) recorder.stop()
+        stream.getTracks().forEach(track => track.stop())
+        if (recording) await done
+        await meterCtx.close().catch(() => {})
+      }
       return {
         analyser, samples, meterCtx,
+        /** Throw the recording away (cancelled or superseded). */
+        discard: release,
         async stop() {
-          const done = new Promise(resolve => { recorder.onstop = resolve })
-          if (recorder.state === 'recording') recorder.stop()
-          stream.getTracks().forEach(track => track.stop())
-          await done
-          await meterCtx.close().catch(() => {})
+          await release()
           return toWav16k(new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }))
         },
       }
@@ -175,6 +182,7 @@ window.__ModuleLoader__.load({
         return () => observer.disconnect()
       }, [])
       const capture = React.useRef(null)
+      const starting = React.useRef(false)
       React.useEffect(() => {
         const check = () => {
           const card = document.querySelector('[data-question-key]')
@@ -210,9 +218,12 @@ window.__ModuleLoader__.load({
         } catch { setRec(null); setPhase('idle') }
       }
       const start = async () => {
+        if (capture.current || starting.current) return
+        starting.current = true
         setPhase('recording')
         try { const r = await startRecording(); capture.current = r; setRec(r) }
         catch { setPhase('idle') }
+        finally { starting.current = false }
       }
       if (!visible || !pos) return null
       const label = phase === 'recording' ? tt('stop') : phase === 'transcribing' ? tt('transcribing') : tt('button')
@@ -312,6 +323,7 @@ window.__ModuleLoader__.load({
         return () => observer.disconnect()
       }, [])
       const capture = React.useRef(null)
+      const starting = React.useRef(false)
       const span = React.useRef(null)
       const field = React.useRef(null)
       const generation = React.useRef(0)
@@ -320,7 +332,9 @@ window.__ModuleLoader__.load({
 
       const cancel = () => {
         generation.current++
+        const active = capture.current
         capture.current = null
+        if (active) void active.discard()
         setMessage(''); setPhase('idle')
       }
       React.useEffect(() => {
@@ -364,17 +378,22 @@ window.__ModuleLoader__.load({
       }
 
       const start = async () => {
-        if (locked || capture.current) return
+        if (locked || capture.current || starting.current) return
         const run = ++generation.current
+        starting.current = true
         setMessage('')
         setPhase('recording')
         span.current = inputActions.captureInsertion()
         try {
           const r = await startRecording()
+          // Cancelled while the microphone was opening: release it instead of keeping it.
+          if (run !== generation.current) { void r.discard(); return }
           capture.current = r
           setRec(r)
         } catch {
           if (run === generation.current) { setMessage(t('down')); setPhase('idle') }
+        } finally {
+          starting.current = false
         }
       }
 
