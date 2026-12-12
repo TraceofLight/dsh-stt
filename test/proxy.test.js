@@ -209,6 +209,16 @@ test('refuses web pages and foreign hosts so the API key cannot be used from ano
   assert.equal(ipv6.status, 200)
 })
 
+test('accepts the DSH Desktop app origin but no other dsh-app host', async (t) => {
+  const { base } = await startProxy(t)
+
+  const desktop = await rawRequest(base, { path: '/health', headers: { Origin: 'dsh-app://app' } })
+  assert.equal(desktop.status, 200)
+  assert.equal(desktop.headers['access-control-allow-origin'], 'dsh-app://app')
+  const other = await rawRequest(base, { path: '/health', headers: { Origin: 'dsh-app://evil' } })
+  assert.equal(other.status, 403)
+})
+
 test('reports configured=false in /health when baseURL is empty, and 404 for other paths', async (t) => {
   const { base } = await startProxy(t)
 

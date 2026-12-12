@@ -17,9 +17,15 @@ function sendJson(res, status, body) {
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
 
+/** DSH Desktop serves its UI from this exact origin, so the renderer sends it with every request. */
+function desktopAppOrigin({ protocol, hostname }) {
+  return protocol === 'dsh-app:' && hostname === 'app'
+}
+
 function loopbackOrigin(origin) {
   try {
-    return LOOPBACK_HOSTS.has(new URL(origin).hostname)
+    const url = new URL(origin)
+    return LOOPBACK_HOSTS.has(url.hostname) || desktopAppOrigin(url)
   } catch {
     return false
   }
